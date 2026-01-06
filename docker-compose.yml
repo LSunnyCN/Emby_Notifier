@@ -1,10 +1,7 @@
 version: '3'
 services:
   emby_notifier_tg:
-    build:
-      context: .
-      dockerfile: dockerfile
-    image: b1gfac3c4t/emby_notifier_tg:latest
+    image: 39.106.80.60:30080/emby_notifier:latest
     environment:
       - TZ=Asia/Shanghai
       # 这里所有的环境变量都不要使用引号
@@ -23,4 +20,4 @@ services:
       - WECHAT_USER_ID=xxxxxx # 企业微信：用户 id，不设置时默认为 “@all”
     network_mode: "bridge"
     ports:
-      - "8000:8000"
+      - "38226:38226"

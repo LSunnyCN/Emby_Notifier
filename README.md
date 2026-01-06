@@ -59,7 +59,7 @@ v2.0.0 版本现已支持 Jellyfin Server！！！详细配置请参看章节 [J
 
 ## 环境变量和服务端口
 
-端口：8000
+端口：38226
 
 <mark>Telegram、WeChat、Bark 三种通知方式至少配置一种。</mark>
 
@@ -88,7 +88,7 @@ docker run -d --name=emby-notifier-tg --restart=unless-stopped \
     -e TVDB_API_KEY=Your_TVDB_API_Key \
     -e TG_BOT_TOKEN=Your_Telegram_Bot_Token \
     -e TG_CHAT_ID=Your_Telegram_Chat_ID \
-    -p 8000:8000 \
+    -p 38226:38226 \
     b1gfac3c4t/emby_notifier_tg:latest
   
 ~~~
@@ -122,7 +122,7 @@ services:
       - WECHAT_MSG_TYPE=news_notice  # 企业微信：消息类型，支持 news/news_notice，不设置默认为 news_notice
     network_mode: "bridge"
     ports:
-      - "8000:8000"
+      - "38226:38226"
     restart: unless-stopped
 ```
 
@@ -138,7 +138,7 @@ docker-compose up -d
 
     ![添加Webhooks](./doc/添加webhooks.png)
 
-2. 在弹出的对话框中，填写 Webhooks 的 URL，例如：`http://192.168.1.100:8000`，选择数据类型为 `application/json`
+2. 在弹出的对话框中，填写 Webhooks 的 URL，例如：`http://192.168.1.100:38226`，选择数据类型为 `application/json`
 
     ![配置Webhooks](./doc/配置notifier.png)
 

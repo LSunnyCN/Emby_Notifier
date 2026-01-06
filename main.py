@@ -55,6 +55,7 @@ def env_check():
     print(f"{'Checking environment variables...':<30}")
     print("\n--------Media Database info:")
     print(f"{'TMDB_API_TOKEN:':<15} {'(req)'} {os.getenv('TMDB_API_TOKEN', 'None')}")
+    print(f"{'TMDB_PROXY:':<15} {'(opt)'} {os.getenv('TMDB_PROXY', 'None')}")
     print(f"{'TVDB_API_KEY:':<15} {'(opt)'} {os.getenv('TVDB_API_KEY', 'None')}")
     print("\n--------Telegram Bot info:")
     print(f"{'TG_BOT_TOKEN:':<15} {'(req)'} {os.getenv('TG_BOT_TOKEN', 'None')}")

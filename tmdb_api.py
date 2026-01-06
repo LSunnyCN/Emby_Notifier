@@ -1,12 +1,15 @@
 #!/usr/bin/python3
 # -*- coding: UTF-8 -*-
 
-import requests, os, log
+import requests, os, log, time
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 TMDB_API = "https://api.themoviedb.org/3"
 
 TMDB_API_TOKEN = os.getenv("TMDB_API_TOKEN")
 TMDB_IMAGE_DOMAIN = os.getenv("TMDB_IMAGE_DOMAIN", "https://image.tmdb.org")
+TMDB_PROXY = os.getenv("TMDB_PROXY")  # 代理地址，例如: http://127.0.0.1:7890
 
 TMDB_API_HEADERS = {
     "accept": "application/json",
@@ -21,6 +24,81 @@ TMDB_MEDIA_TYPES = {
 TMDB_LANG = "zh-CN"
 
 
+def _get_session_with_retry(proxies=None):
+    """
+    创建一个带有重试机制的 requests session
+    
+    Args:
+        proxies (dict): 代理配置，例如: {'http': 'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'}
+    
+    Returns:
+        requests.Session: 配置了重试机制的 session
+    """
+    session = requests.Session()
+    retry_strategy = Retry(
+        total=3,  # 总共重试3次
+        backoff_factor=1,  # 重试间隔时间递增因子
+        status_forcelist=[429, 500, 502, 503, 504],  # 遇到这些状态码时重试
+        allowed_methods=["HEAD", "GET", "OPTIONS"]  # 允许重试的HTTP方法
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    
+    # 配置代理
+    if proxies:
+        session.proxies.update(proxies)
+        log.logger.debug(f"Using proxy: {proxies}")
+    
+    return session
+
+
+def _safe_request(url, headers=None, timeout=10, max_retries=100):
+    """
+    带有重试机制的安全 HTTP 请求
+    
+    Args:
+        url (str): 请求的 URL
+        headers (dict): 请求头
+        timeout (int): 超时时间(秒)
+        max_retries (int): 最大重试次数(默认100次)
+    
+    Returns:
+        requests.Response: 响应对象
+        
+    Raises:
+        requests.exceptions.RequestException: 请求失败后抛出异常
+    """
+    # 配置代理
+    proxies = None
+    if TMDB_PROXY:
+        proxies = {
+            'http': TMDB_PROXY,
+            'https': TMDB_PROXY
+        }
+        log.logger.debug(f"TMDB requests will use proxy: {TMDB_PROXY}")
+    
+    for attempt in range(max_retries):
+        try:
+            session = _get_session_with_retry(proxies=proxies)
+            response = session.get(url, headers=headers, timeout=timeout, verify=True)
+            response.raise_for_status()
+            return response
+        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as e:
+            error_type = "SSL" if isinstance(e, requests.exceptions.SSLError) else "Connection"
+            log.logger.warning(f"TMDB API {error_type} error (attempt {attempt + 1}/{max_retries}): {e}")
+            if attempt < max_retries - 1:
+                wait_time = min((attempt + 1) * 2, 10)  # 递增等待时间: 2s, 4s, 6s, 8s, 10s (最大10秒)
+                log.logger.info(f"Retrying in {wait_time} seconds...")
+                time.sleep(wait_time)
+            else:
+                log.logger.error(f"TMDB API request failed after {max_retries} attempts.")
+                raise
+        except requests.exceptions.RequestException as e:
+            log.logger.error(f"TMDB API request error: {e}")
+            raise
+
+
 def login():
     """
     Logs in to the TMDB API.
@@ -30,45 +108,90 @@ def login():
     """
     login_url = f"{TMDB_API}/authentication"
     try:
-        response = requests.get(login_url, headers=TMDB_API_HEADERS, timeout=5)
-        response.raise_for_status()
+        _safe_request(login_url, headers=TMDB_API_HEADERS)
         log.logger.info("TMDB login successful.")
-    except requests.exceptions.ConnectionError as e:
-        log.logger.error(f"TMDB login failed. Check network connection: {e}")
-        raise e
     except requests.exceptions.RequestException as e:
-        log.logger.error(f"TMDB login failed. {response.json()['status_message']} Current API token: {TMDB_API_TOKEN}")
+        log.logger.error(f"TMDB login failed. Current API token: {TMDB_API_TOKEN}")
         raise e
 
 
-def search_media(media_type, name, year):
+def search_media(media_type, name, year, max_retries=100):
     """
-    Search for movies or TV shows on TMDB API.
+    在 TMDB API 中搜索电影或电视剧
 
     Args:
-        type (str): The type of media to search for. Valid values are 'Movie' or 'Episode'.
-        name (str): The name of the movie or TV show to search for.
-        year (int): The year of release for the movie or TV show.
+        media_type (str): 媒体类型，可选值为 'Movie' 或 'Episode'
+        name (str): 要搜索的电影或电视剧名称
+        year (int): 发行年份，-1 表示不限制年份
+        max_retries (int): 空结果时的最大重试次数（默认：100）
 
     Returns:
-        list: A list of search results as dictionaries.
-        str: An error message if the search fails.
+        tuple: (结果列表, 错误信息)
+            - list: 搜索结果字典列表
+            - str: 错误信息，成功时为 None
     """
+    # 转换媒体类型：Movie -> movie, Episode -> tv
     media_type = (
         TMDB_MEDIA_TYPES[media_type] if media_type in TMDB_MEDIA_TYPES else media_type
     )
+    
+    # 构建基础搜索 URL
     search_url = f"{TMDB_API}/search/{media_type}?query={name}&language={TMDB_LANG}&page=1"
+    
+    # 仅当年份有效时才添加 year 参数
     if year != -1:
         search_url += f"&year={year}"
-    try:
-        response = requests.get(search_url, headers=TMDB_API_HEADERS)
-        response.raise_for_status()
-        return response.json().get("results", []), None
-    except requests.exceptions.RequestException as e:
-        return (
-            [],
-            f"TMDB search for {name} failed. Check network connection or API token: {e}",
-        )
+    
+    # 重试循环
+    for attempt in range(max_retries):
+        try:
+            # 记录搜索 URL 用于调试
+            log.logger.debug(f"TMDB 搜索 URL: {search_url}")
+            
+            # 发送请求
+            response = _safe_request(search_url, headers=TMDB_API_HEADERS)
+            json_data = response.json()
+            results = json_data.get("results", [])
+            
+            # 仅在第一次尝试时记录响应统计信息
+            if attempt == 0:
+                log.logger.debug(
+                    f"TMDB 搜索响应: total_results={json_data.get('total_results', 0)}, "
+                    f"total_pages={json_data.get('total_pages', 0)}"
+                )
+            
+            # 如果返回结果为空，则进行重试
+            if not results:
+                log.logger.warning(
+                    f"TMDB 搜索返回空结果，名称: {name}, "
+                    f"尝试次数: {attempt + 1}/{max_retries}"
+                )
+                if attempt < max_retries - 1:
+                    # 计算等待时间（递增，最多10秒）
+                    wait_time = min((attempt + 1) * 2, 10)
+                    log.logger.info(f"{wait_time} 秒后重试...")
+                    time.sleep(wait_time)
+                    continue
+                else:
+                    # 达到最大重试次数后仍为空
+                    log.logger.error(
+                        f"TMDB 搜索在 {max_retries} 次尝试后仍返回空结果，名称: {name}"
+                    )
+                    return [], None
+            
+            # 成功找到结果，记录并返回
+            log.logger.info(f"TMDB 搜索成功，找到 {len(results)} 个结果，名称: {name}")
+            return results, None
+            
+        except requests.exceptions.RequestException as e:
+            # 网络请求异常
+            return (
+                [],
+                f"TMDB 搜索失败，名称: {name}，错误: 请检查网络连接或 API token: {e}",
+            )
+    
+    # 所有重试都返回空结果
+    return [], None
 
 
 def get_external_ids(media_type, tmdb_id):
@@ -91,8 +214,7 @@ def get_external_ids(media_type, tmdb_id):
         f"{TMDB_API}/{media_type}/{tmdb_id}/external_ids?language={TMDB_LANG}"
     )
     try:
-        response = requests.get(external_ids_url, headers=TMDB_API_HEADERS)
-        response.raise_for_status()
+        response = _safe_request(external_ids_url, headers=TMDB_API_HEADERS)
         return response.json(), None
     except requests.exceptions.RequestException as e:
         return None, f"Failed to fetch external ids for TMDB ID {tmdb_id}. Error: {e}"
@@ -112,8 +234,7 @@ def get_movie_details(tmdb_id):
     """
     movie_details_url = f"{TMDB_API}/movie/{tmdb_id}?language={TMDB_LANG}"
     try:
-        response = requests.get(movie_details_url, headers=TMDB_API_HEADERS)
-        response.raise_for_status()
+        response = _safe_request(movie_details_url, headers=TMDB_API_HEADERS)
         return response.json(), None
     except requests.exceptions.RequestException as e:
         return None, f"Failed to fetch movie details for TMDB ID {tmdb_id}. Error: {e}"
@@ -158,8 +279,7 @@ def get_tv_season_details(tmdb_id, season_number):
         f"{TMDB_API}/tv/{tmdb_id}/season/{season_number}?language={TMDB_LANG}"
     )
     try:
-        response = requests.get(tv_season_url, headers=TMDB_API_HEADERS)
-        response.raise_for_status()
+        response = _safe_request(tv_season_url, headers=TMDB_API_HEADERS)
         return response.json(), None
     except requests.exceptions.RequestException as e:
         return (
@@ -207,8 +327,7 @@ def get_tv_episode_details(tmdb_id, season_number, episode_number):
     """
     tv_episode_url = f"{TMDB_API}/tv/{tmdb_id}/season/{season_number}/episode/{episode_number}?language={TMDB_LANG}"
     try:
-        response = requests.get(tv_episode_url, headers=TMDB_API_HEADERS)
-        response.raise_for_status()
+        response = _safe_request(tv_episode_url, headers=TMDB_API_HEADERS)
         return response.json(), None
     except requests.exceptions.RequestException as e:
         return (

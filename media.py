@@ -62,6 +62,13 @@ class IMedia(abc.ABC):
         if err:
             log.logger.error(err)
             raise Exception(err)
+        
+        # 检查搜索结果是否为空
+        if not medias:
+            error_msg = f"No search results found for {self.info_['Name']} ({self.info_['PremiereYear']}) in TMDB."
+            log.logger.error(error_msg)
+            raise Exception(error_msg)
+        
         Tvdb_id = self.info_["ProviderIds"].get("Tvdb", "-1")
         for m in medias:
             ext_ids, err = tmdb_api.get_external_ids(self.info_["Type"], m["id"])
@@ -91,17 +98,59 @@ class Movie(IMedia):
     def parse_info(self, emby_media_info):
         movie_item = emby_media_info["Item"]
         self.info_["Name"] = movie_item["Name"]
-        self.info_["PremiereYear"] = (
-            int(movie_item["PremiereDate"])
-            if movie_item["PremiereDate"].isdigit()
-            else (
-                datetime.fromisoformat(
-                    movie_item["PremiereDate"].replace("Z", "+00:00")
-                ).year
-                if my_utils.emby_version_check(emby_media_info["Server"]["Version"])
-                else my_utils.iso8601_convert_CST(movie_item["PremiereDate"]).year
-            )
-        )
+        
+        # 打印 movie_item 的所有字段
+        log.logger.debug("Movie Item 字段：")
+        log.logger.debug(json.dumps(movie_item, ensure_ascii=False, indent=2))
+        
+        try:
+            premiere_date = movie_item.get("PremiereDate")
+            if premiere_date:
+                # 有 PremiereDate 字段，正常解析
+                self.info_["PremiereYear"] = (
+                    int(premiere_date)
+                    if premiere_date.isdigit()
+                    else (
+                        datetime.fromisoformat(
+                            premiere_date.replace("Z", "+00:00")
+                        ).year
+                        if my_utils.emby_version_check(emby_media_info["Server"]["Version"])
+                        else my_utils.iso8601_convert_CST(premiere_date).year
+                    )
+                )
+            else:
+                # 没有 PremiereDate 字段，尝试从电影名称中提取年份
+                log.logger.warning(f"PremiereDate not found for movie: {movie_item['Name']}")
+                
+                # 尝试从名称中提取年份，例如："电影名（2025）" 或 "电影名 (2025)"
+                # 支持格式：
+                # - 鬼灭之刃：无限城篇 第一章 猗窝座再袭（2025）
+                # - Predator: Badlands (2025)
+                # - 电影名(2025)
+                import re
+                year_pattern = r'[（(](\d{4})[)）]'
+                year_match = re.search(year_pattern, movie_item['Name'])
+                if year_match:
+                    extracted_year = int(year_match.group(1))
+                    log.logger.info(f"Extracted year {extracted_year} from movie name: {movie_item['Name']}")
+                    self.info_["PremiereYear"] = extracted_year
+                    
+                    # 从电影名称中去除年份和括号（包括前后的空格）
+                    cleaned_name = re.sub(r'\s*[（(]\d{4}[)）]\s*', '', movie_item['Name']).strip()
+                    self.info_["Name"] = cleaned_name
+                    log.logger.info(f"Cleaned movie name: '{cleaned_name}'")
+                else:
+                    # 尝试使用 ProductionYear 字段
+                    production_year = movie_item.get("ProductionYear")
+                    if production_year:
+                        log.logger.info(f"Using ProductionYear {production_year} for movie: {movie_item['Name']}")
+                        self.info_["PremiereYear"] = production_year
+                    else:
+                        log.logger.warning(f"No year information found, setting PremiereYear to -1")
+                        self.info_["PremiereYear"] = -1
+        except Exception as e:
+            log.logger.error(f"Error parsing PremiereDate: {e}")
+            self.info_["PremiereYear"] = -1
         self.info_["ProviderIds"] = movie_item["ProviderIds"]
         self.media_detail_["server_type"] = emby_media_info["Server"]["Type"]
         self.media_detail_["server_name"] = emby_media_info["Server"]["Name"]
@@ -155,19 +204,24 @@ class Episode(IMedia):
         episode_item = emby_media_info["Item"]
         self.info_["Name"] = episode_item["SeriesName"]
         try:
-            self.info_["PremiereYear"] = (
-                int(episode_item["PremiereDate"])
-                if episode_item["PremiereDate"].isdigit()
-                else (
-                    datetime.fromisoformat(
-                        episode_item["PremiereDate"].replace("Z", "+00:00")
-                    ).year
-                    if my_utils.emby_version_check(emby_media_info["Server"]["Version"])
-                    else my_utils.iso8601_convert_CST(episode_item["PremiereDate"]).year
+            premiere_date = episode_item.get("PremiereDate")
+            if premiere_date:
+                self.info_["PremiereYear"] = (
+                    int(premiere_date)
+                    if premiere_date.isdigit()
+                    else (
+                        datetime.fromisoformat(
+                            premiere_date.replace("Z", "+00:00")
+                        ).year
+                        if my_utils.emby_version_check(emby_media_info["Server"]["Version"])
+                        else my_utils.iso8601_convert_CST(premiere_date).year
+                    )
                 )
-            )
+            else:
+                log.logger.warning(f"PremiereDate not found for episode: {episode_item['SeriesName']}")
+                self.info_["PremiereYear"] = -1
         except Exception as e:
-            log.logger.error(e)
+            log.logger.error(f"Error parsing PremiereDate: {e}")
             self.info_["PremiereYear"] = -1
         self.info_["ProviderIds"] = episode_item["ProviderIds"]
         self.info_["Series"] = episode_item["IndexNumber"]
@@ -319,6 +373,13 @@ def process_media(emby_media_info):
     emby_media_info = jellyfin_msg_preprocess(emby_media_info)
     if not emby_media_info:
         return
+    
+    # 打印完整的接收消息用于调试
+    log.logger.debug("=" * 80)
+    log.logger.debug("接收到的完整消息：")
+    log.logger.debug(json.dumps(emby_media_info, ensure_ascii=False, indent=2))
+    log.logger.debug("=" * 80)
+    
     log.logger.info(f"Received message: {emby_media_info['Title']}")
     if emby_media_info["Event"] != "library.new":
         log.logger.warning(f"Unsupported event type: {emby_media_info['Event']}")

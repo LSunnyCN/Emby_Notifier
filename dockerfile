@@ -4,15 +4,16 @@ LABEL maintainer="Xu@nCh3n"
 
 ENV TZ=Asia/Shanghai LANG=zh_CN.UTF-8 PYTHONUNBUFFERED=1
 
-EXPOSE 8000
+EXPOSE 38226
+
+WORKDIR /usr/src/myapp
+
+COPY . /usr/src/myapp/
 
 RUN set -eux && \
-        \
-        apk --no-cache update && apk -U --no-cache add git && \
-        \
-        mkdir -p /usr/src/myapp/ && \
-        git clone https://github.com/Ccccx159/Emby_Notifier.git /usr/src/myapp/ && \
-        python3 -m pip install --no-cache-dir requests colorlog aiohttp -q; 
+        sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories && \
+        apk --no-cache update && \
+        python3 -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple requests colorlog aiohttp -q; 
 
 ENTRYPOINT ["python3"]
 CMD ["/usr/src/myapp/main.py"]

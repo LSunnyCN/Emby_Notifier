@@ -57,10 +57,10 @@ async def my_httpd():
     # 运行 aiohttp 服务器
     runner = web.AppRunner(app)
     await runner.setup()
-    # 使用 localhost:8000 无法监听本地网络地址，因此使用 0.0.0.0:8000 进行监听
-    site = web.TCPSite(runner, "0.0.0.0", 8000)
+    # 使用 localhost:38226 无法监听本地网络地址，因此使用 0.0.0.0:38226 进行监听
+    site = web.TCPSite(runner, "0.0.0.0", 38226)
     await site.start()
-    log.logger.info("HTTP server started at http://localhost:8000")
+    log.logger.info("HTTP server started at http://localhost:38226")
 
     # 等待 worker 任务完成
     await worker_task
